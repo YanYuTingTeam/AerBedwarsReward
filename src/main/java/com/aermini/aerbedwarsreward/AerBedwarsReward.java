@@ -15,7 +15,7 @@ public class AerBedwarsReward extends JavaPlugin {
         instance = this;
         logger = getLogger();
         saveDefaultConfig();
-        getServer().getPluginManager().registerEvents(new BedwarsGameListener(), this);
+        getServer().getPluginManager().registerEvents(new BedwarsGameListener(this), this);
         getCommand("aerbedwarsreward").setExecutor(new VoteCommand(this));
         if (getConfig().getBoolean("debug", false)) logger.info("命令 aerbedwarsreward 已注册");
 

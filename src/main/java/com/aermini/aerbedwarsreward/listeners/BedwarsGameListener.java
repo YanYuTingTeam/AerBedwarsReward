@@ -17,12 +17,8 @@ import net.md_5.bungee.api.chat.BaseComponent;
 import net.md_5.bungee.api.chat.ClickEvent;
 import net.md_5.bungee.api.chat.HoverEvent;
 import net.md_5.bungee.api.chat.TextComponent;
-import net.md_5.bungee.chat.ComponentSerializer;
-import net.minecraft.server.v1_8_R3.IChatBaseComponent;
-import net.minecraft.server.v1_8_R3.PacketPlayOutChat;
 import org.bukkit.Bukkit;
 import org.bukkit.configuration.ConfigurationSection;
-import org.bukkit.craftbukkit.v1_8_R3.entity.CraftPlayer;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
@@ -36,6 +32,14 @@ public class BedwarsGameListener implements Listener {
     private static final Set<String> processedGames = new HashSet<>();
     private static final Map<String, Set<UUID>> settledPlayers = new HashMap<>();
 
+    private final AerBedwarsReward plugin;
+    private final RewardRules rewards;
+
+    public BedwarsGameListener(AerBedwarsReward plugin) {
+        this.plugin = plugin;
+        this.rewards = new RewardRules(plugin.getConfig(), plugin.getPluginLogger());
+    }
+
     @EventHandler(priority = EventPriority.MONITOR)
     public void onGameStarted(BedwarsGameStartedEvent event) {
         Game game = event.getGame();
@@ -48,7 +52,6 @@ public class BedwarsGameListener implements Listener {
         gamePlayers.put(gameName, playersMap);
         settledPlayers.put(gameName, new HashSet<>());
         processedGames.remove(gameName);
-        AerBedwarsReward plugin = AerBedwarsReward.getInstance();
         if (plugin.getConfig().getBoolean("debug", false)) {
             plugin.getPluginLogger().info("游戏开始 " + gameName + "，记录 " + playersMap.size() + " 名玩家");
         }
@@ -61,7 +64,6 @@ public class BedwarsGameListener implements Listener {
         settleOtherGames(game, player);
         if (game.getState() != GameState.RUNNING) return;
         if (game.isSpectator(player) || game.getPlayerTeam(player) == null) return;
-        AerBedwarsReward plugin = AerBedwarsReward.getInstance();
         Map<UUID, String> immediateMap = gamePlayers.get(game.getName());
         Set<UUID> immediateSettled = settledPlayers.get(game.getName());
         if (immediateMap != null
@@ -99,28 +101,17 @@ public class BedwarsGameListener implements Listener {
     }
 
     private void settleLeaver(Game game, Player player, String playerName) {
-        Map<Player, Integer> playerScores = getPlayerScores(game, null);
-        int score = getPlayerScore(game, player);
-        playerScores.put(player, score);
-        List<Map.Entry<Player, Integer>> sortedPlayers = sortPlayersByScore(playerScores);
-        int rank = 1;
-        for (Map.Entry<Player, Integer> entry : sortedPlayers) {
-            if (entry.getKey().getUniqueId().equals(player.getUniqueId())) break;
-            rank++;
-        }
-
         Set<UUID> settled = settledPlayers.computeIfAbsent(game.getName(), k -> new HashSet<>());
         if (!settled.add(player.getUniqueId())) return;
 
-        distributeRewardToPlayer(player, rank, score, game);
+        distributeRewards(game, null, player);
         if (BedwarsRel.getInstance().getGameManager().getGameOfPlayer(player) == game) {
             sendEvalMessageTo(game, player);
         }
 
-        AerBedwarsReward plugin = AerBedwarsReward.getInstance();
         if (plugin.getConfig().getBoolean("debug", false)) {
             plugin.getPluginLogger().info("玩家 " + playerName + " 离开游戏 " + game.getName()
-                    + ", 当前第 " + rank + " 名, " + score + " 分, 已立即结算");
+                    + "，已立即结算");
         }
     }
 
@@ -136,175 +127,99 @@ public class BedwarsGameListener implements Listener {
         }
     }
 
-    @EventHandler(priority = EventPriority.MONITOR)
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onGameEnd(BedwarsGameOverEvent event) {
         Game game = event.getGame();
         String gameName = game.getName();
-        if (processedGames.contains(gameName)) return;
+        if (!processedGames.add(gameName)) return;
 
-        AerBedwarsReward plugin = AerBedwarsReward.getInstance();
         if (plugin.getConfig().getBoolean("debug", false)) {
             plugin.getPluginLogger().info("游戏结束: " + gameName);
         }
-
-        processedGames.add(gameName);
-        Map<Player, Integer> playerScores = getPlayerScores(game, event.getWinner());
-        if (playerScores.isEmpty()) {
-            plugin.getPluginLogger().warning("游戏 " + gameName + " 没有玩家数据，跳过奖励发放");
-            sendEvalMessage(game);
-            gamePlayers.remove(gameName);
-            settledPlayers.remove(gameName);
-            return;
-        }
-
-        List<Map.Entry<Player, Integer>> sortedPlayers = sortPlayersByScore(playerScores);
-        if (plugin.getConfig().getBoolean("debug", false)) {
-            printRankings(sortedPlayers);
-        }
-
-        distributeRewards(sortedPlayers, game);
+        distributeRewards(game, event.getWinner(), null);
         sendEvalMessage(game);
         gamePlayers.remove(gameName);
         settledPlayers.remove(gameName);
     }
 
-    private Map<Player, Integer> getPlayerScores(Game game, Team winner) {
-        Map<Player, Integer> scores = new HashMap<>();
-        AerBedwarsReward plugin = AerBedwarsReward.getInstance();
-        int scoreKill = plugin.getConfig().getInt("scores.kill", 3);
-        int scoreBedDestroy = plugin.getConfig().getInt("scores.bed-destroy", 5);
-        String gameName = game.getName();
-        Map<UUID, String> playerDataMap = gamePlayers.getOrDefault(gameName, new HashMap<>());
-        if (playerDataMap.isEmpty()) {
-            plugin.getPluginLogger().warning("游戏 " + gameName + " 没有记录玩家，跳过奖励发放");
-            return scores;
-        }
-
-        Arena arena = Main.getInstance().getArenaManager().getArena(game.getName());
-        if (arena != null) {
-            if (plugin.getConfig().getBoolean("debug", false)) {
-                plugin.getPluginLogger().info("成功从 BedwarsScoreboardAddon 获取 Arena");
-            }
-
-            Map<Player, Integer> scoresFromAddon = getScoresFromBWSBA(arena, playerDataMap, scoreKill, scoreBedDestroy);
-            if (!scoresFromAddon.isEmpty()) {
-                return scoresFromAddon;
-            }
-        } else {
-            if (plugin.getConfig().getBoolean("debug", false)) {
-                plugin.getPluginLogger().warning("从 BedwarsScoreboardAddon 中找不到 " + gameName + " 所属Arena");
-            }
-        }
-
-        for (Map.Entry<UUID, String> entry : playerDataMap.entrySet()) {
-            Player player = Bukkit.getPlayer(entry.getKey());
-            if (player != null && player.isOnline()
-                    && BedwarsRel.getInstance().getGameManager().getGameOfPlayer(player) == game) {
-                scores.put(player, 0);
-            }
-        }
-        return scores;
-    }
-
-    private int getPlayerScore(Game game, Player player) {
-        AerBedwarsReward plugin = AerBedwarsReward.getInstance();
-        int scoreKill = plugin.getConfig().getInt("scores.kill", 3);
-        int scoreBedDestroy = plugin.getConfig().getInt("scores.bed-destroy", 5);
-        Arena arena = Main.getInstance().getArenaManager().getArena(game.getName());
-        if (arena == null || arena.getPlayerGameStorage() == null) return 0;
-        PlayerGameStorage storage = arena.getPlayerGameStorage();
-        return storage.getTotalKills(player.getName()) * scoreKill
-                + storage.getBeds(player.getName()) * scoreBedDestroy;
-    }
-
-    private Map<Player, Integer> getScoresFromBWSBA(Arena arena, Map<UUID, String> playerDataMap,
-                                                    int scoreKill, int scoreBedDestroy) {
-        Map<Player, Integer> scores = new HashMap<>();
-        AerBedwarsReward plugin = AerBedwarsReward.getInstance();
-
-        PlayerGameStorage playerGameStorage = arena.getPlayerGameStorage();
-
-        if (playerGameStorage == null) {
-            plugin.getPluginLogger().warning("playerGameStorage 为 null");
-            return scores;
-        }
-
-        for (Map.Entry<UUID, String> entry : playerDataMap.entrySet()) {
-            UUID playerId = entry.getKey();
-            String playerName = entry.getValue();
-            Player player = Bukkit.getPlayer(playerId);
-
-            int kills = playerGameStorage.getTotalKills(playerName);
-            int beds = playerGameStorage.getBeds(playerName);
-            int score = (kills * scoreKill) + (beds * scoreBedDestroy);
-
-            if (player != null && player.isOnline()
-                    && BedwarsRel.getInstance().getGameManager().getGameOfPlayer(player) == arena.getGame()) {
-                scores.put(player, score);
-                if (plugin.getConfig().getBoolean("debug", false)) {
-                    plugin.getPluginLogger().info(String.format(
-                            "玩家 %s (在线): 击杀=%d, 破坏床=%d, 分数=%d",
-                            playerName, kills, beds, score
-                    ));
+    private void distributeRewards(Game game, Team winner, Player leaver) {
+        if (rewards.mode == RewardRules.Mode.DISABLED) return;
+        List<Player> players = new ArrayList<>();
+        // 离场者已经移出快照。只有排名模式需要把其他玩家一起纳入比较。
+        if (leaver == null || rewards.mode == RewardRules.Mode.RANK) {
+            for (UUID id : gamePlayers.getOrDefault(game.getName(), Collections.emptyMap()).keySet()) {
+                Player player = Bukkit.getPlayer(id);
+                if (player != null && player.isOnline()
+                        && BedwarsRel.getInstance().getGameManager().getGameOfPlayer(player) == game) {
+                    players.add(player);
                 }
             }
         }
+        if (leaver != null) players.add(leaver);
+        if (players.isEmpty()) return;
 
-        return scores;
-    }
-
-    private List<Map.Entry<Player, Integer>> sortPlayersByScore(Map<Player, Integer> playerScores) {
-        List<Map.Entry<Player, Integer>> sortedList = new ArrayList<>(playerScores.entrySet());
-        sortedList.sort((e1, e2) -> {
-            int cmp = e2.getValue().compareTo(e1.getValue());
-            if (cmp != 0) return cmp;
-            return e1.getKey().getName().compareToIgnoreCase(e2.getKey().getName());
-        });
-        return sortedList;
-    }
-
-    private void printRankings(List<Map.Entry<Player, Integer>> sortedPlayers) {
-        AerBedwarsReward plugin = AerBedwarsReward.getInstance();
-        plugin.getPluginLogger().info("=== 游戏排名 ===");
-        int rank = 1;
-        for (Map.Entry<Player, Integer> entry : sortedPlayers) {
-            Player player = entry.getKey();
-            int score = entry.getValue();
-            plugin.getPluginLogger().info("第 " + rank + " 名: " + player.getName() + " - " + score + " 分");
-            rank++;
+        Arena arena = Main.getInstance().getArenaManager().getArena(game.getName());
+        PlayerGameStorage storage = arena != null && arena.getGame() == game ? arena.getPlayerGameStorage() : null;
+        if (storage == null) {
+            plugin.getPluginLogger().warning("游戏 " + game.getName() + " 缺少本局统计，最终击杀、死亡和拆床按 0 计算");
+        }
+        if (rewards.mode == RewardRules.Mode.RANK) {
+            distributeRankRewards(players, storage, leaver);
+        } else {
+            distributeScoreRewards(game, players, storage, winner);
         }
     }
 
-    private void distributeRewards(List<Map.Entry<Player, Integer>> sortedPlayers, Game game) {
-        int rank = 1;
-        for (Map.Entry<Player, Integer> entry : sortedPlayers) {
-            distributeRewardToPlayer(entry.getKey(), rank, entry.getValue(), game);
-            rank++;
+    private void distributeRankRewards(List<Player> players, PlayerGameStorage storage, Player leaver) {
+        Map<Player, Integer> scores = new HashMap<>();
+        for (Player player : players) {
+            String name = player.getName();
+            scores.put(player, storage == null ? 0 : rewards.rankScore(storage.getFinalKills(name), storage.getBeds(name)));
         }
-    }
+        players.sort(Comparator.<Player>comparingInt(scores::get).reversed()
+                .thenComparing(Player::getName, String.CASE_INSENSITIVE_ORDER));
 
-    private void distributeRewardToPlayer(Player player, int rank, int score, Game game) {
-        AerBedwarsReward plugin = AerBedwarsReward.getInstance();
-        if (!plugin.getConfig().contains("rewards")) return;
-        ConfigurationSection rewardsSection = plugin.getConfig().getConfigurationSection("rewards");
-        if (rewardsSection == null) return;
-        for (String rewardKey : rewardsSection.getKeys(false)) {
-            List<Integer> topRanks = plugin.getConfig().getIntegerList("rewards." + rewardKey + ".top");
-            List<String> commands = plugin.getConfig().getStringList("rewards." + rewardKey + ".cmd");
-            if (topRanks.isEmpty() || commands.isEmpty()) continue;
-            if (!topRanks.contains(rank)) continue;
-            executeCommands(player, commands);
+        for (int i = 0; i < players.size(); i++) {
+            Player player = players.get(i);
+            if (leaver != null && player != leaver) continue;
+            int rank = i + 1;
             if (plugin.getConfig().getBoolean("debug", false)) {
-                plugin.getPluginLogger().info(
-                        String.format("玩家 %s (第%d名, %d分) 在游戏 %s 中获得奖励",
-                                player.getName(), rank, score, game.getName())
-                );
+                plugin.getPluginLogger().info("第 " + rank + " 名: " + player.getName() + " - " + scores.get(player) + " 分");
             }
+            executeCommands(player, rewards.rankCommands(rank, player::hasPermission));
         }
+    }
+
+    private void distributeScoreRewards(Game game, List<Player> players, PlayerGameStorage storage, Team winner) {
+        boolean record = winner != null && rewards.hasRecordReward() && isRecord(game);
+        List<Player> winners = winner == null ? Collections.emptyList() : winner.getPlayers();
+        for (Player player : players) {
+            String name = player.getName();
+            int finalKills = storage == null ? 0 : storage.getFinalKills(name);
+            int deaths = storage == null ? 0 : storage.getDies(name);
+            int beds = storage == null ? 0 : storage.getBeds(name);
+            RewardRules.Result result = RewardRules.Result.UNDECIDED;
+            if (winner != null) {
+                if (!winners.contains(player)) result = RewardRules.Result.LOSS;
+                else result = record ? RewardRules.Result.RECORD_WIN : RewardRules.Result.WIN;
+            }
+            List<String> commands = rewards.scoreCommands(finalKills, deaths, beds, result, player::hasPermission);
+            if (plugin.getConfig().getBoolean("debug", false)) {
+                plugin.getPluginLogger().info("玩家 " + name + " 最终击杀=" + finalKills + ", 死亡=" + deaths
+                        + ", 拆床=" + beds + ", 结果=" + result + ", 奖励=" + commands);
+            }
+            executeCommands(player, commands);
+        }
+    }
+
+    // BedwarsRel 在 GameOver 事件返回后才更新纪录，判定与 GameCycle.storeRecords 保持一致。
+    private boolean isRecord(Game game) {
+        return BedwarsRel.getInstance().getBooleanConfig("store-game-records", true)
+                && game.getLength() - game.getTimeLeft() <= game.getRecord()
+                && game.getPlayingTeams().stream().anyMatch(team -> team.isDead(game));
     }
 
     private void sendEvalMessage(Game game) {
-        AerBedwarsReward plugin = AerBedwarsReward.getInstance();
         if (!plugin.getConfig().contains("eval")) return;
         String gameName = game.getName();
         Map<UUID, String> playerDataMap = gamePlayers.getOrDefault(gameName, new HashMap<>());
@@ -318,7 +233,6 @@ public class BedwarsGameListener implements Listener {
     }
 
     private void sendEvalMessageTo(Game game, Player player) {
-        AerBedwarsReward plugin = AerBedwarsReward.getInstance();
         if (!plugin.getConfig().contains("eval")) return;
         String gameName = game.getName();
         if (!votedPlayers.containsKey(gameName)) votedPlayers.put(gameName, new HashSet<>());
@@ -341,17 +255,9 @@ public class BedwarsGameListener implements Listener {
 
     private void sendMessage(Player player, BaseComponent[] message) {
         try {
-            String json = ComponentSerializer.toString(message);
-            CraftPlayer craftPlayer = (CraftPlayer) player;
-            IChatBaseComponent chatComponent = IChatBaseComponent.ChatSerializer.a(json);
-            PacketPlayOutChat packet = new PacketPlayOutChat(chatComponent, (byte) 0);
-            craftPlayer.getHandle().playerConnection.sendPacket(packet);
-            AerBedwarsReward plugin = AerBedwarsReward.getInstance();
-            if (plugin.getConfig().getBoolean("debug", false)) {
-                plugin.getPluginLogger().info("使用 NMS 发送 JSON 消息给 " + player.getName());
-            }
+            player.spigot().sendMessage(message);
         } catch (Exception e) {
-            AerBedwarsReward.getInstance().getPluginLogger().warning("发送 JSON 消息失败: " + e.getMessage());
+            plugin.getPluginLogger().warning("发送点评消息失败: " + e.getMessage());
             e.printStackTrace();
         }
     }
@@ -437,15 +343,14 @@ public class BedwarsGameListener implements Listener {
     }
 
     private static void executeCommands(Player player, List<String> commands) {
-        AerBedwarsReward plugin = AerBedwarsReward.getInstance();
         String playerName = player.getName();
         for (String command : commands) {
             String parsedCommand = command.replace("{player}", playerName);
             if (parsedCommand.startsWith("[CONSOLE]")) {
-                String consoleCmd = parsedCommand.substring(10).trim();
+                String consoleCmd = parsedCommand.substring("[CONSOLE]".length()).trim();
                 Bukkit.dispatchCommand(Bukkit.getConsoleSender(), consoleCmd);
             } else if (parsedCommand.startsWith("[MESSAGE]")) {
-                String message = parsedCommand.substring(10).trim();
+                String message = parsedCommand.substring("[MESSAGE]".length()).trim();
                 player.sendMessage(ChatColor.translateAlternateColorCodes('&', message));
             } else {
                 Bukkit.dispatchCommand(Bukkit.getConsoleSender(), parsedCommand);

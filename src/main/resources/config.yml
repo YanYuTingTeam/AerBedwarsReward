@@ -25,26 +25,59 @@ eval:
       cmd:
         - '[MESSAGE] &f投票成功'
   voted: '&f你已经投过票了'
+mode: 'hyt' # rank, hyt
 rewards:
-  1:
-    top: [1]
+  rank:
+    1:
+      top: [1]
+      cmd:
+        - '[CONSOLE] axp {player} addxp 450'
+    2:
+      top: [2, 3]
+      cmd:
+        - '[CONSOLE] axp {player} addxp 350'
+    3:
+      top: [4, 5]
+      cmd:
+        - '[CONSOLE] axp {player} addxp 200'
+    4:
+      top: [6, 7, 8]
+      cmd:
+        - '[CONSOLE] axp {player} addxp 100'
+    5:
+      top: [9, 10, 11, 12, 13, 14, 15, 16]
+      cmd:
+        - '[CONSOLE] axp {player} addxp 50'
+  score:
+    scores:
+      base:
+        bal: 10
+        xp: 50
+      kill:
+        bal: 10
+        xp: 50
+      die:
+        bal: 0
+        xp: 0
+      win:
+        bal: 0
+        xp: 0
+      bed-destory:
+        bal: 0
+        xp: 0
+      lose:
+        bal: 0
+        xp: 0
+      record:
+        bal: 0
+        xp: 0
     cmd:
-      - '[CONSOLE] axp {player} addxp 450'
-  2:
-    top: [2, 3]
-    cmd:
-      - '[CONSOLE] axp {player} addxp 350'
-  3:
-    top: [4, 5]
-    cmd:
-      - '[CONSOLE] axp {player} addxp 200'
-  4:
-    top: [6, 7, 8]
-    cmd:
-      - '[CONSOLE] axp {player} addxp 100'
-  5:
-    top: [9, 10, 11, 12, 13, 14, 15, 16]
-    cmd:
-      - '[CONSOLE] axp {player} addxp 50'
+      - '[CONSOLE] axp {player} addxp {xp}'
+      - '[CONSOLE] rme add {player} bal {bal}'
+rank-boost:
+  vip: 1.5 # 拥有 aerbedwarsreward.vip 权限，则结算时最终奖励会以当前值作为倍数，比如默认 1000*1.5
+  vip+: 1.5
+  svip: 1.5
+  svip+: 1.5
 debug: false
 delay_ticks: 20
