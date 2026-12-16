@@ -80,4 +80,3 @@ rank-boost:
   svip: 1.5
   svip+: 1.5
 debug: false
-delay_ticks: 20
